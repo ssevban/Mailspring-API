@@ -11,3 +11,4 @@ services:
     environment:
       - TZ=${TZ:-UTC}
       - SHARE_URL=${PUBLIC_URL:?set PUBLIC_URL in .env}
+      - FCM_SERVICE_ACCOUNT_FILE=${FCM_SERVICE_ACCOUNT_FILE:-}

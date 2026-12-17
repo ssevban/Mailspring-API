@@ -27,6 +27,7 @@ This repository is maintained by [ssevban](https://github.com/ssevban). It is a 
 - :heavy_check_mark: Mailbox insights (sharing them is blocked in `deploy/nginx.conf`)
 - :heavy_check_mark: Translation (using Google Translate)
 - :x: Thread sharing (implemented, but blocked in `deploy/nginx.conf`, see below)
+- :heavy_check_mark: Push notifications for opens and link clicks to the [Android app](https://github.com/ssevban/mailspring-mobile-android) (optional, FCM, see below)
 
 ### Not supported
 - **Rich contact profile / Company overviews**: the client's sidebar asks
@@ -130,7 +131,31 @@ npm start
 | LOG_LEVEL | Set custom log level. [Available log levels](https://github.com/winstonjs/winston#logging-levels). | `info` |
 | SHARE_URL | Public URL of this server, used in links to uploaded assets (e.g. signature photos). | `http://localhost:5101` |
 | API_PORT | The port that is used for the webinterface and the API. | 5101 |
+| FCM_SERVICE_ACCOUNT_FILE | Path to a Firebase service account JSON. When set, opens and link clicks are pushed to the Android app; see [Push notifications](#push-notifications-android-app). | unset (push disabled) |
 | LANGUAGETOOL_URL | Base URL of a [LanguageTool](https://languagetool.org/)-compatible grammar check server, used for the composer's grammar check feature. Defaults to the public LanguageTool API, which is rate-limited; point this at a self-hosted instance (e.g. the [erikvl87/languagetool](https://hub.docker.com/r/erikvl87/languagetool) Docker image) to avoid that. | `https://api.languagetool.org` |
+
+## Push notifications (Android app)
+The [Android app](https://github.com/ssevban/mailspring-mobile-android) registers its FCM
+token with `POST /api/push/devices` (authenticated like every other `/api` request). When a
+tracked message is opened or a tracked link is clicked, the server sends a data-only FCM
+message to every device of that identity: `type` (`open`/`click`), `accountId`, `messageId`
+(the `Message-ID` header), `recipient`, `count`, `timestamp` and, for clicks, `url`. Tokens
+FCM reports as `UNREGISTERED` are deleted. Desktop clients are unaffected either way.
+
+Setup:
+1. In the [Firebase console](https://console.firebase.google.com/), create a project (or use
+   the one the app's `google-services.json` comes from; both must be the same project).
+2. Project settings > Service accounts > Generate new private key. This JSON can send pushes
+   to every install of your app: keep it only on the server, never in a repository.
+3. Copy it into the data directory and make it readable by uid 1000:
+   ```bash
+   sudo cp fcm-service-account.json /opt/mailspring-api/data/
+   sudo chown 1000:1000 /opt/mailspring-api/data/fcm-service-account.json
+   sudo chmod 600 /opt/mailspring-api/data/fcm-service-account.json
+   ```
+4. Add `-e FCM_SERVICE_ACCOUNT_FILE=/data/fcm-service-account.json` to the `docker run`
+   command (or set it in `.env` for `docker-compose.yml`) and recreate the container. The log
+   says `Push notifications enabled (FCM)` on start.
 
 ## Create/Manage a user account
 You can create a new user account using the CLI tool.

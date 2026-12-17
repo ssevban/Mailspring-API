@@ -12,6 +12,7 @@ import fs from 'fs';
 import path from 'path';
 import dns from 'dns';
 import { promisify } from 'util';
+import { createFcmSender, trackingPushData } from './push.js';
 
 const resolveSrv = promisify(dns.resolveSrv);
 
@@ -64,10 +65,18 @@ db.transaction(() => {
     db.exec('CREATE TABLE IF NOT EXISTS objects(id INTEGER PRIMARY KEY AUTOINCREMENT, object_id VARCHAR, object VARCHAR, object_type VARCHAR, aid VARCHAR, identity_id VARCHAR, plugin_id VARCHAR, v INTEGER, value VARCHAR, timestamp INTEGER);');
     db.exec('CREATE TABLE IF NOT EXISTS shared_pages(id INTEGER PRIMARY KEY AUTOINCREMENT, identityId VARCHAR, key VARCHAR, html VARCHAR, timestamp INTEGER);');
     db.exec('CREATE TABLE IF NOT EXISTS shared_assets(id INTEGER PRIMARY KEY AUTOINCREMENT, identityId VARCHAR, key VARCHAR, filename VARCHAR, filetype VARCHAR, file BLOB, timestamp INTEGER);');
+    db.exec('CREATE TABLE IF NOT EXISTS push_devices(token VARCHAR PRIMARY KEY, identityId VARCHAR, platform VARCHAR, createdAt INTEGER);');
 })();
 cleanup();
 
 let sessions = [];
+
+const pushSender = process.env.FCM_SERVICE_ACCOUNT_FILE ? createFcmSender({
+    serviceAccountFile: process.env.FCM_SERVICE_ACCOUNT_FILE,
+    apiUrl: process.env.FCM_API_URL || 'https://fcm.googleapis.com',
+    logger
+}) : null;
+logger.info(pushSender ? 'Push notifications enabled (FCM)' : 'Push notifications disabled (FCM_SERVICE_ACCOUNT_FILE not set)');
 
 app.use(express.json({strict: false}));
 app.use(cookieParser());
@@ -210,6 +219,14 @@ function recordOpenTrackingHit(messageId, accountId, recipient) {
             stmt.run(object.v, JSON.stringify(object.value), object.id);
 
             emitEvent('modify', object);
+            notifyDevices(object.identity_id, trackingPushData({
+                type: 'open',
+                accountId: object.aid,
+                messageId,
+                recipient,
+                count: object.value.open_count,
+                timestamp: Math.round(Date.now()/1000)
+            }));
         }
     })();
 }
@@ -285,6 +302,15 @@ app.get(/\/link\/.+\/.+/, (req, res) => {
 
             emitEvent('modify', object);
             trackedUrl = link.url;
+            notifyDevices(object.identity_id, trackingPushData({
+                type: 'click',
+                accountId: object.aid,
+                messageId,
+                recipient,
+                count: link.click_count,
+                url: link.url,
+                timestamp: Math.round(Date.now()/1000)
+            }));
         })();
     }
 
@@ -490,6 +516,27 @@ app.get('/api/me', (req, res) => {
 
     delete req.identity.token;
     res.json(req.identity);
+});
+// The mobile app registers its FCM token here to get open/click notifications.
+app.post('/api/push/devices', (req, res) => {
+    const token = req.body && req.body.token;
+    if(typeof token !== 'string' || token.length === 0 || token.length > 4096) {
+        res.status(400).json({statusCode: 400, error: 'Bad Request', message: 'Key "token" is required'});
+        return;
+    }
+    // A token belongs to one app install; if another identity signs in on it, it moves.
+    const stmt = db.prepare('INSERT INTO push_devices(token, identityId, platform, createdAt) VALUES (?, ?, ?, ?) ON CONFLICT(token) DO UPDATE SET identityId = excluded.identityId, platform = excluded.platform;');
+    stmt.run(token, req.identity.id, 'android-fcm', Math.round(Date.now()/1000));
+    res.json({success: true, enabled: pushSender !== null});
+});
+app.delete('/api/push/devices', (req, res) => {
+    const token = req.body && req.body.token;
+    if(typeof token !== 'string') {
+        res.status(400).json({statusCode: 400, error: 'Bad Request', message: 'Key "token" is required'});
+        return;
+    }
+    db.prepare('DELETE FROM push_devices WHERE token = ? AND identityId = ?;').run(token, req.identity.id);
+    res.json({success: true});
 });
 app.post('/api/share-static-page', (req, res) => {
     if(!req.body) {
@@ -753,6 +800,21 @@ app.get(/\/deltas\/.+\/streaming/, (req, res) => {
 app.listen(API_PORT, () => {
     logger.info(`Example app listening on port ${API_PORT}`)
 });
+
+// Fire-and-forget and never throws, so push problems can't affect the pixel or the
+// redirect the recipient gets.
+function notifyDevices(identityId, data) {
+    if(!pushSender) return;
+    const devices = db.prepare('SELECT token FROM push_devices WHERE identityId = ?;').all(identityId);
+    for(const {token} of devices) {
+        pushSender.send(token, data).then(result => {
+            if(result === 'dead') {
+                db.prepare('DELETE FROM push_devices WHERE token = ?;').run(token);
+                logger.info('Removed a push device FCM no longer accepts');
+            }
+        }).catch(err => logger.warn(`Push failed: ${err.message}`));
+    }
+}
 
 function emitEvent(eventName, object) {
     db.transaction(() => {

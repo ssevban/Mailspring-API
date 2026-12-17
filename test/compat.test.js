@@ -37,7 +37,7 @@ function waitForServer() {
 before(async () => {
     // Run a copy of the server in a scratch dir so ./data is isolated.
     workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'mailspring-api-test-'));
-    for(const f of ['index.js', 'manage.js', 'package.json']) fs.copyFileSync(path.join(ROOT, f), path.join(workdir, f));
+    for(const f of ['index.js', 'manage.js', 'push.js', 'package.json']) fs.copyFileSync(path.join(ROOT, f), path.join(workdir, f));
     fs.cpSync(path.join(ROOT, 'static'), path.join(workdir, 'static'), {recursive: true});
     fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(workdir, 'node_modules'));
 
